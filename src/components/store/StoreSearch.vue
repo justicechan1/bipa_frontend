@@ -1,30 +1,9 @@
 <template>
   <div class="store-search d-flex flex-column h-100">
-    <!-- ===== 필터: 항상 표시, DOM 유지(v-show) ===== -->
-    <div class="filters px-3 py-2" v-show="true">
-      <v-row class="g-2" align="center" no-gutters>
-        <!-- 분류 -->
-        <v-col cols="12" sm="4" md="3">
-          <v-select
-            class="no-ellipsis"
-            v-model="division"
-            :items="divisionItems"
-            item-title="title"
-            item-value="value"
-            label="분류"
-            density="comfortable"
-            variant="outlined"
-            hide-details
-          >
-            <!-- ✅ 선택 텍스트를 직접 렌더링(잘림 방지) -->
-            <template #selection="{ item }">
-              <span class="sel-text">{{ item?.title ?? '' }}</span>
-            </template>
-          </v-select>
-        </v-col>
-
-        <!-- 검색어 -->
-        <v-col cols="12" sm="5" md="6">
+    <!-- ===== 검색창만 표시 ===== -->
+    <div class="filters px-3 py-2">
+      <v-row align="center" no-gutters>
+        <v-col cols="12">
           <v-text-field
             class="no-ellipsis"
             v-model="keyword"
@@ -39,26 +18,6 @@
               <v-btn icon="mdi-magnify" variant="text" @click="fetch" />
             </template>
           </v-text-field>
-        </v-col>
-
-        <!-- 정렬 -->
-        <v-col cols="12" sm="3" md="3">
-          <v-select
-            class="no-ellipsis"
-            v-model="sortKey"
-            :items="sortItems"
-            item-title="title"
-            item-value="value"
-            label="정렬"
-            density="comfortable"
-            variant="outlined"
-            hide-details
-          >
-            <!-- ✅ 선택 텍스트를 직접 렌더링(잘림 방지) -->
-            <template #selection="{ item }">
-              <span class="sel-text">{{ item?.title ?? '' }}</span>
-            </template>
-          </v-select>
         </v-col>
       </v-row>
     </div>
@@ -76,6 +35,7 @@
       <v-row dense>
         <v-col v-for="p in sorted" :key="rowKey(p)" cols="12" sm="6" md="4">
           <v-card class="rounded-xl" variant="outlined" @click="openPlaceDetail(p.place_name)">
+            <!-- 리스트 카드에서는 대표 이미지 한 장만 -->
             <v-img :src="previewImage(p.image_url)" height="140" cover class="rounded-t-xl">
               <template #placeholder><div class="img-fallback">이미지 불러오는 중…</div></template>
               <template #error><div class="img-fallback">이미지 없음</div></template>
@@ -105,13 +65,42 @@
               <v-btn icon="mdi-close" variant="text" @click="closeDetail" />
             </div>
             <div class="panel__content">
-              <v-img :src="previewImage(selected?.image_url)" height="180" cover class="rounded-lg mb-3">
+              <!-- 메인 이미지: activeImageIndex 기준 + 클릭하면 확대 -->
+              <v-img
+                :src="currentMainImage"
+                height="180"
+                cover
+                class="rounded-lg mb-2 main-image"
+                @click="openZoom"
+              >
                 <template #placeholder><div class="img-fallback">이미지 불러오는 중…</div></template>
                 <template #error><div class="img-fallback">이미지 없음</div></template>
               </v-img>
 
+              <!-- 썸네일들: 클릭 시 메인 이미지 변경 -->
+              <div
+                v-if="selectedImages.length"
+                class="detail-sub-thumbnails mb-3"
+              >
+                <v-img
+                  v-for="(img, idx) in selectedImages"
+                  :key="idx"
+                  :src="img"
+                  height="60"
+                  width="60"
+                  cover
+                  class="detail-sub-thumbnail"
+                  :class="{ 'detail-sub-thumbnail--active': idx === activeImageIndex }"
+                  @click.stop="activeImageIndex = idx"
+                >
+                  <template #error><div class="img-fallback">X</div></template>
+                </v-img>
+              </div>
+
               <div class="mb-2" v-if="selected?.category">
-                <v-chip size="small" color="grey-darken-1" variant="flat">#{{ displayCategory(selected!.category) }}</v-chip>
+                <v-chip size="small" color="grey-darken-1" variant="flat">
+                  #{{ displayCategory(selected!.category) }}
+                </v-chip>
               </div>
 
               <v-list density="comfortable" lines="two" variant="flat">
@@ -136,6 +125,15 @@
         </div>
       </transition>
     </teleport>
+
+    <!-- 확대 보기(라이트박스) -->
+    <teleport to="body">
+      <transition name="fade">
+        <div v-if="zoomOpen" class="zoom-overlay" @click="closeZoom">
+          <img :src="currentMainImage" class="zoom-image" alt="zoomed image" />
+        </div>
+      </transition>
+    </teleport>
   </div>
 </template>
 
@@ -149,7 +147,7 @@ type MenuLike = string | { name?: string; price?: number | string }
 type UIPlace = {
   place_name: string
   address?: string
-  image_url?: string | string[] | null
+  image_url?: string[] | string
   category?: string
   distance?: number
   rating?: number
@@ -199,14 +197,51 @@ function displayCategory(raw?: string) {
   return raw || ''
 }
 
-function previewImage(img?: string | string[] | null): string {
-  if (!img) return PLACEHOLDER
-  if (Array.isArray(img)) return img[0] || PLACEHOLDER
+/** 공통: 이미지 배열로 변환 */
+function extractImages(img?: string | string[] | null): string[] {
+  if (!img) return []
+  if (Array.isArray(img)) return img.filter(s => !!s)
+
   const s = String(img).trim()
+  if (!s) return []
   if (s.startsWith('[')) {
-    try { const a = JSON.parse(s); if (Array.isArray(a) && typeof a[0] === 'string') return a[0] } catch {}
+    try {
+      const a = JSON.parse(s)
+      if (Array.isArray(a)) {
+        return a.filter((x: any) => typeof x === 'string' && x.trim().length > 0)
+      }
+    } catch {}
   }
-  return s || PLACEHOLDER
+  return [s]
+}
+
+/** 리스트 카드에서 대표 이미지 1장만 필요할 때 */
+function previewImage(img?: string | string[] | null): string {
+  const arr = extractImages(img)
+  return arr[0] || PLACEHOLDER
+}
+
+/** 상세 패널용 이미지 배열 */
+const selectedImages = computed<string[]>(() => {
+  return extractImages(selected.value?.image_url ?? null)
+})
+
+/** 현재 메인으로 보여줄 이미지 (썸네일 클릭 시 바뀜) */
+const activeImageIndex = ref(0)
+const currentMainImage = computed(() => {
+  const arr = selectedImages.value
+  if (!arr.length) return PLACEHOLDER
+  if (activeImageIndex.value < 0 || activeImageIndex.value >= arr.length) return arr[0]
+  return arr[activeImageIndex.value]
+})
+
+/** 확대 모달 상태 */
+const zoomOpen = ref(false)
+const openZoom = () => {
+  if (selectedImages.value.length) zoomOpen.value = true
+}
+const closeZoom = () => {
+  zoomOpen.value = false
 }
 
 const menuKey   = (m: MenuLike) => (typeof m === 'string' ? m : (m.name ?? JSON.stringify(m)))
@@ -261,6 +296,8 @@ async function openPlaceDetail(name: string) {
   detailLoading.value = true
   detailMsg.value = ''
   selected.value = null
+  activeImageIndex.value = 0
+  zoomOpen.value = false
   try {
     const { data } = await api.post('/place/select_place', { place: { place_name: name } })
     selected.value = data?.place ?? null
@@ -287,6 +324,7 @@ function applyTag(raw: string) {
 
 function closeDetail() {
   detailOpen.value = false
+  zoomOpen.value   = false
   if (filterSnapshot.value) {
     const s = filterSnapshot.value
     division.value = s.division
@@ -308,10 +346,10 @@ onMounted(fetch)
   border-radius:12px;
 }
 
-/* 입력 UI 라운드統一 */
+/* 검색 필드 라운드 */
 .filters :deep(.v-field){ border-radius:14px; }
 
-/* ✅ no-ellipsis: 필드 내부 텍스트 잘림 금지 */
+/* no-ellipsis: 필드 내부 텍스트 잘림 금지 */
 .filters :deep(.no-ellipsis .v-field__input),
 .filters :deep(.no-ellipsis .v-field-label),
 .filters :deep(.no-ellipsis .v-select__selection-text),
@@ -339,7 +377,12 @@ onMounted(fetch)
 }
 
 /* 2줄 말줄임 */
-.clamp-2{ display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.clamp-2{
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
 
 /* 상세 오버레이 */
 .overlay{ position:fixed; inset:0; z-index:2000; }
@@ -354,4 +397,59 @@ onMounted(fetch)
   padding:12px; border-bottom:1px solid #eee; background:rgba(255,255,255,.95); backdrop-filter:blur(6px);
 }
 .panel__content{ padding:12px; overflow:auto; }
+
+/* 상세 메인 이미지 */
+.main-image{
+  cursor: zoom-in;
+}
+
+/* 상세 썸네일 영역 */
+.detail-sub-thumbnails{
+  display:flex;
+  flex-wrap:nowrap;
+  gap:6px;
+  overflow-x:auto; 
+}
+
+.detail-sub-thumbnail{
+  border-radius:8px;
+  overflow:hidden;
+  border:1px solid #eee;
+  cursor:pointer;
+  opacity:0.8;
+  flex:0 0 60px;
+}
+
+.detail-sub-thumbnail--active{
+  border-color:#1976d2;
+  opacity:1;
+}
+
+/* 확대 보기 오버레이 */
+.zoom-overlay{
+  position:fixed;
+  inset:0;
+  background:rgba(0,0,0,.75);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  z-index:3000;
+}
+
+.zoom-image{
+  max-width:90vw;
+  max-height:90vh;
+  border-radius:12px;
+  box-shadow:0 10px 40px rgba(0,0,0,.5);
+}
+
+/* fade transition */
+.fade-enter-active,
+.fade-leave-active{
+  transition:opacity .2s ease;
+}
+.fade-enter-from,
+.fade-leave-to{
+  opacity:0;
+}
 </style>
